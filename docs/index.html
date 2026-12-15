@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rebuilding makemore, part 1: counting</title>
+<meta property="og:type" content="article">
+<meta property="og:title" content="Rebuilding makemore, part 1: counting">
+<meta property="og:description" content="A name generator that only counts letters, and the four bugs I hit building it.">
+<meta property="og:url" content="https://jose1411.github.io/makemore-base/">
+<meta name="twitter:card" content="summary">
+<meta name="description" content="Part 1 of a blog series that rebuilds Karpathy's makemore character model from scratch: a bigram count table, broadcasting with worked examples, sampling, negative log likelihood and smoothing, and the four silent bugs along the way. Black and white with mint; a machine learning tutorial.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#000);--ink:light-dark(#000,#fff);--soft:light-dark(#6b6b6b,#9a9a9a);--line:light-dark(#e2e2e2,#262626);--field:light-dark(#b8f5d0,#07150e);--fink:light-dark(#000,#b8f5d0);--pos:light-dark(#0c8a50,#b8f5d0);--neg:light-dark(#000,#f0f0f0);--mint:#b8f5d0}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,.big{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:700;line-height:1.05;margin:0}
+h1{font-size:clamp(32px,5vw,52px)}
+h2{font-size:clamp(22px,2.6vw,28px);margin-bottom:6px}
+p{margin:0 0 12px;max-width:66ch}
+.band{padding-block:clamp(28px,4vw,56px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.top{padding-bottom:20px}.top p{color:var(--soft);margin-top:12px}
+.hero{display:grid;grid-template-columns:minmax(0,380px) minmax(0,1fr);grid-template-areas:"s n" "k k";border-block:2px solid var(--ink)}
+.stats{grid-area:s}.knobs{grid-area:k}.net{grid-area:n;padding:20px max(5vw,16px) 24px 24px;align-self:center}
+.field{background:var(--field);color:var(--fink);padding:24px 24px 24px max(5vw,16px)}
+.stats{padding-bottom:8px}
+.big{font-size:clamp(56px,8vw,88px);font-variant-numeric:tabular-nums}
+.lab{font-weight:600}
+.sub{font-variant-numeric:tabular-nums;margin:6px 0 16px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+button{font:600 15px Inter,system-ui,sans-serif;min-height:44px;padding:0 16px;border:2px solid currentColor;background:transparent;color:inherit;border-radius:999px;cursor:pointer}
+button.on{background:var(--fink);color:var(--field)}
+.net button{color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--pos);outline-offset:2px}
+#note{min-height:1.55em;margin:12px 0 0;font-weight:600}
+.knob{display:block;margin-bottom:10px}
+.knobs{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:8px 32px;border-top:2px solid var(--ink)}
+.knob span{display:flex;justify-content:space-between;gap:8px;font-weight:600}
+.knob output{font-variant-numeric:tabular-nums}
+.knob small{display:block;font-size:13px;opacity:.8;line-height:1.35}
+input[type=range]{width:100%;height:32px;margin:2px 0;accent-color:var(--fink)}
+.presets{margin-top:8px;grid-column:1/-1}.presets button{min-height:44px;font-size:14px;padding:0 12px}
+canvas{display:block;width:100%}
+#net{height:480px}
+.ctx{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;margin-top:12px}
+.ctx input{font:600 18px "Space Grotesk",Inter,sans-serif;width:8ch;min-height:44px;padding:0 12px;border:2px solid var(--ink);border-radius:10px;background:var(--bg);color:var(--ink)}
+.ctx label{font-weight:600}
+#guess{color:var(--soft)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:clamp(28px,4vw,56px);max-width:1240px;margin-inline:auto}
+.band+.band{border-top:1px solid var(--line)}
+.cap{color:var(--soft);font-size:15px}
+#loss,#hist{height:260px}
+#embplot{aspect-ratio:1/1;max-height:420px}
+#wmap{height:150px}
+.votes{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:12px}
+.votes div{font-variant-numeric:tabular-nums}
+.vrow{display:grid;grid-template-columns:1.6em minmax(0,1fr) 3.6em;gap:8px;align-items:center;font-size:15px}
+.vbar{height:10px;border-radius:5px}
+.shapes{display:grid;gap:2px;margin-top:8px}
+.shapes div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px;padding:8px 0;border-bottom:1px solid var(--line)}
+code{font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+.shapes b{font:600 14px ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--pos)}
+#samples{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 16px;padding:0;list-style:none}
+#samples li{padding:6px 14px;border:2px solid var(--ink);border-radius:999px;font:600 17px "Space Grotesk",Inter,sans-serif}
+#samples li.seen{border-style:dashed;color:var(--soft)}
+.probe{display:none}
+@media(max-width:820px){.hero{grid-template-columns:minmax(0,1fr);grid-template-areas:"s" "n" "k"}.net{padding:16px max(5vw,16px)}.field{padding-right:max(5vw,16px)}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+
+.intro{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);border-bottom:2px solid var(--ink)}
+.byline{color:var(--soft);margin-top:14px}.lede{font-size:19px;margin-top:18px}
+.nav{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}
+.nav a{flex:none;display:inline-flex;align-items:center;min-height:44px;padding:0 16px;border:2px solid var(--ink);border-radius:999px;color:var(--ink);text-decoration:none;font-weight:600}
+.bars{display:flex;flex-direction:column;justify-content:center;gap:14px;padding-block:32px}
+.br{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;font-weight:600;opacity:.62}
+.br.hi{opacity:1}.br b{font:700 22px "Space Grotesk",Inter,sans-serif;font-variant-numeric:tabular-nums}
+.br i{grid-column:1/-1;height:14px;border-radius:7px;background:var(--fink)}
+.bars .cap{color:inherit;opacity:.85;font-size:14px;margin:6px 0 0}
+article{max-width:720px;margin-inline:auto}
+article h2.part{font-size:clamp(32px,4.4vw,44px);margin:8px 0 8px}
+article h3{font:700 clamp(21px,2.4vw,26px)/1.15 "Space Grotesk",Inter,sans-serif;margin:44px 0 12px}
+article p,article li{font-size:17px}article li{margin-bottom:6px}
+article a{color:inherit;text-decoration-color:var(--pos);text-decoration-thickness:2px;text-underline-offset:3px}
+article pre{background:light-dark(#f3f3f3,#121212);padding:14px 16px;border-radius:10px;margin:0 0 18px}
+article pre code{overflow-wrap:normal;white-space:pre}
+.cp{display:flex;justify-content:flex-end;margin-top:8px}.cp button{min-height:36px;padding:0 12px;font-size:13px;color:var(--soft);border-width:1px}
+article table{border-collapse:collapse;width:100%;font-size:15px;margin-bottom:18px}
+article th,article td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+article th{border-bottom:2px solid var(--ink)}
+article td code{white-space:nowrap}
+.math{font:19px/1.5 "Space Grotesk",Inter,sans-serif;padding:12px 16px;margin:0 0 18px;border-left:4px solid var(--mint);overflow-x:auto}
+.kicker{font-weight:600;color:var(--soft);margin:0}
+.labhead{max-width:720px;margin-inline:auto}
+@media(max-width:820px){.intro{grid-template-columns:minmax(0,1fr)}}
+</style>
+</head>
+<body>
+<header class="intro">
+  <div class="band">
+    <h1>Rebuilding makemore, part 1: counting</h1>
+    <p class="byline">Dec 4, 2026 · Joy Sen</p>
+    <p class="lede">Part 1 of 2. I rebuild Karpathy's makemore as a table that only counts, and explain each step as simply as I can, with the four bugs I hit.</p>
+    <nav class="nav" aria-label="Sections"><a href="#post">Read Part 1</a><a href="#links">Links</a></nav>
+  </div>
+  <div class="field bars" aria-label="Loss by model">
+    <div class="lab">Loss on my 6,467 names. Lower is better.</div>
+    <div class="br"><span>Guessing uniformly</span><b>3.296</b><i style="width:96.9%"></i></div><div class="br"><span>Counting pairs (Part 1)</span><b>2.358</b><i style="width:69.4%"></i></div><div class="br"><span>Neural bigram (Part 1)</span><b>2.370</b><i style="width:69.7%"></i></div><div class="br hi"><span>MLP, 3 letters of context (Part 2)</span><b>2.246</b><i style="width:66.1%"></i></div>
+    <p class="cap">Bigram models are scored on all 47,565 pairs; the MLP on a held out test split of 4,778 examples.</p>
+  </div>
+</header>
+<section class="band" id="post"><article>
+<h3>Why I did this</h3>
+<p>I wanted an intuition for how simple models train. So I spent a week teaching one to invent names like "kaelynn" and "jarvon".</p>
+<p>I'm also writing it up to test myself. This is the Feynman technique: if I can explain each step in plain words, I understand it. If I can't, I don't. Writing it in public keeps me honest about what I learned, bugs included.</p>
+<p>makemore is a good place to start because it is the smallest honest version of a language model. It predicts the next character from the ones before it. Swap characters for tokens and scale it up, and you get the same shape as GPT.</p>
+<p>This post is Part 1: a model that does nothing but count. It's short on math and long on the four places I got it wrong.</p>
+<h3>What makemore is</h3>
+<p>makemore is Andrej Karpathy's teaching project: give it a list of words, and it learns to make more words like them. My dataset has 6,467 Indian names, one per line.</p>
+<p>The model reads a name one letter at a time and guesses the next letter. To do that, it also needs to know where a name starts and where it ends. So we add one special character, <code>.</code>, and put it at both ends. "emma" becomes <code>.emma.</code>.</p>
+<p>Now cut that into pairs of neighbouring characters:</p>
+<ul>
+<li><code>.</code> → <code>e</code>: names can start with "e"</li>
+<li><code>e</code> → <code>m</code></li>
+<li><code>m</code> → <code>m</code></li>
+<li><code>m</code> → <code>a</code></li>
+<li><code>a</code> → <code>.</code>: names can end after "a"</li>
+</ul>
+<p>Each pair is a bigram: two characters side by side. The first pair teaches the model how names start, and the last one teaches it when to stop. Without the <code>.</code>, it could learn neither.</p>
+<p>So the vocabulary is 27 characters: 26 letters plus <code>.</code>.</p>
+<p>Every model in the series answers the same question: given the context so far, what is the probability of each of the 27 possible next characters? Part 1 answers it the simplest way possible. Count how often each character follows each other character. Then divide each count by its row total, so the counts become probabilities.</p>
+<h3>Step 1: turn names into a count table</h3>
+<p>First, we need to build the vocabulary from the previous section. Map <code>.</code> to index 0 and <code>a</code> through <code>z</code> to 1 through 26, with lookup tables in both directions: <code>stoi</code> (string to int) and <code>itos</code> (int to string).</p>
+<p>Then wrap every name in <code>.</code> at both ends and cut it into pairs, as we did with "emma" above.</p>
+<p>Count every pair across the dataset into a 27 × 27 integer tensor <code>N</code> (in general, vocabulary size × vocabulary size). Cell <code>N[i, j]</code> holds how many times character <code>j</code> came right after character <code>i</code>.</p>
+<pre><code class="language-python">chars = sorted(set(''.join(words)))
+stoi = {s: i + 1 for i, s in enumerate(chars)}
+stoi['.'] = 0
+itos = {i: s for s, i in stoi.items()}
+
+N = torch.zeros((27, 27), dtype=torch.int32)
+for w in words:
+    chs = ['.'] + list(w) + ['.']
+    for c1, c2 in zip(chs, chs[1:]):
+        N[stoi[c1], stoi[c2]] += 1
+</code></pre>
+<p>That table is the entire model. Row <code>i</code> is a histogram of what tends to follow character <code>i</code>. It's a frequency index, built in one pass.</p>
+<h3>Bug 1: the single argument broadcasting trap</h3>
+<p>To turn counts into probabilities, each row has to sum to 1. The fix is one line, and it's easy to get wrong without any error.</p>
+<p>Broadcasting is how PyTorch does math on two tensors of different shapes. It checks whether they fit in two steps.</p>
+<ol>
+<li>Line the shapes up from the right. If one shape is shorter, add 1s on its left until both are the same length.</li>
+<li>Compare the shapes one position at a time. The two numbers must be equal, or one of them must be 1. A 1 gets copied until it matches the other number. Anything else is a <code>RuntimeError</code>.</li>
+</ol>
+<p>Some examples, dividing a tensor <code>A</code> by a tensor <code>B</code>:</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>A</th>
+<th>B</th>
+<th>B after step 1</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>(27, 27)</code></td>
+<td><code>(27, 1)</code></td>
+<td><code>(27, 1)</code></td>
+<td><code>(27, 27)</code>: B's one column is copied across</td>
+</tr>
+<tr>
+<td><code>(27, 27)</code></td>
+<td><code>(27,)</code></td>
+<td><code>(1, 27)</code></td>
+<td><code>(27, 27)</code>: B's one row is copied down</td>
+</tr>
+<tr>
+<td><code>(3, 4)</code></td>
+<td><code>(4,)</code></td>
+<td><code>(1, 4)</code></td>
+<td><code>(3, 4)</code></td>
+</tr>
+<tr>
+<td><code>(3, 4)</code></td>
+<td><code>(3,)</code></td>
+<td><code>(1, 3)</code></td>
+<td><code>RuntimeError</code>: 4 and 3 don't match</td>
+</tr>
+</tbody>
+</table></div>
+<p>The first two rows are the whole bug.</p>
+<p>Now the trap. <code>P.sum(1)</code> collapses the columns and gives row sums, but with shape <code>(27,)</code>. Divide a <code>(27, 27)</code> tensor by that and PyTorch right aligns it as <code>(1, 27)</code>. It broadcasts down the rows, so every column <code>j</code> gets divided by row <code>j</code>'s sum.</p>
+<p>The result: columns sum to 1 instead of rows. You get no error and no warning. Just a quietly wrong model.</p>
+<pre><code class="language-python">P = (N + 1).float()
+P /= P.sum(1)                # wrong: (27,) -&gt; (1, 27), normalises columns
+P /= P.sum(1, keepdim=True)  # right: (27, 1), every row sums to 1
+</code></pre>
+<p><code>keepdim=True</code> keeps the shape <code>(27, 1)</code>, so the sum stretches across columns and each row becomes a real probability distribution.</p>
+<p>The only defence is to check: <code>P[0].sum()</code> should be 1.0.</p>
+<h3>Bugs 2 and 3: sampling</h3>
+<p>Generating a name is an autoregressive loop. Start at index 0 (<code>.</code>), look up row <code>P[ix]</code>, draw one next index, and repeat until you land on 0 again.</p>
+<pre><code class="language-python">g = torch.Generator().manual_seed(2147483647)  # once, outside the loop
+
+for _ in range(5):
+    out, ix = [], 0
+    while True:
+        ix = torch.multinomial(P[ix], num_samples=1,
+                               replacement=True, generator=g).item()
+        if ix == 0:
+            break
+        out.append(itos[ix])
+    print(''.join(out))
+</code></pre>
+<p>Bug 2 is drawing too many at once. It's tempting to call <code>torch.multinomial(P[0], num_samples=5)</code> and call it a name. But that draws five independent first letters, all conditioned on <code>.</code>. It ignores every transition after the first one and never checks for the end token.</p>
+<p>Bug 3 is reseeding inside the loop. Put <code>manual_seed</code> inside the loop and every iteration starts from the same random state, so you print the same name five times. Seed once, outside, and let the state advance.</p>
+<p>Both bugs are about state across iterations. One throws away the chain that makes it a bigram model; the other resets the random state that should carry over.</p>
+<p>From my run: <code>anugudavt</code>, <code>mabi</code>, <code>sedeemubun</code>, <code>silayana</code>, <code>kemahwan</code>, <code>sajachalanjamzi</code>, <code>k</code>, <code>pum</code>, <code>jordr</code>. The bad ones are the fun ones. A model that sees only one letter back has no idea a name has already gone on too long.</p>
+<h3>Scoring the model: negative log likelihood</h3>
+<p>A good model gives high probability to the pairs that actually appear in the data. The obvious score is to multiply all those probabilities together.</p>
+<p>The problem: multiply thousands of numbers below 1 and floating point underflows to 0.0. Logs fix that by turning a product into a sum:</p>
+<div class="math">ln(p<sub>1</sub> · p<sub>2</sub> ⋯ p<sub>n</sub>) = Σ<sub>k=1…n</sub> ln(p<sub>k</sub>)</div>
+
+<p>Since ln(p) ≤ 0 for any probability, negate it so the loss is never negative. Then divide by the number of pairs M so the score doesn't grow with the dataset:</p>
+<div class="math">L<sub>NLL</sub> = −(1/M) Σ<sub>k=1…M</sub> ln P(y<sub>k</sub> | x<sub>k</sub>)</div>
+
+<p>Worked example: train on just "emma", with no smoothing. There are M = 5 pairs.</p>
+<div class="scroll"><table>
+<thead>
+<tr>
+<th>Pair</th>
+<th>Probability</th>
+<th>−ln(p)</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.</code> → <code>e</code></td>
+<td>1.0</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>e</code> → <code>m</code></td>
+<td>1.0</td>
+<td>0</td>
+</tr>
+<tr>
+<td><code>m</code> → <code>m</code></td>
+<td>0.5</td>
+<td>0.693</td>
+</tr>
+<tr>
+<td><code>m</code> → <code>a</code></td>
+<td>0.5</td>
+<td>0.693</td>
+</tr>
+<tr>
+<td><code>a</code> → <code>.</code></td>
+<td>1.0</td>
+<td>0</td>
+</tr>
+</tbody>
+</table></div>
+<p>Loss = 1.386 / 5 ≈ 0.277. The only uncertainty is at <code>m</code>, which is followed by <code>m</code> once and <code>a</code> once.</p>
+<p>On my 6,467 names (47,565 pairs, with +1 smoothing), the count model scores <strong>2.358</strong>.</p>
+<h3>Bug 4: infinite loss, and smoothing</h3>
+<p>If a pair never shows up in training, <code>N[i, j] = 0</code>, so <code>P[i, j] = 0</code>. Score a name that contains that pair and you get −ln(0) = ∞. One unseen pair breaks the whole metric.</p>
+<p>The fix is Laplace smoothing: add a constant k to every count before normalising. That's the <code>N + 1</code> in the code above. No cell is ever zero, so no probability is ever zero.</p>
+<p>The interesting part is pushing k too far. Try <code>N + 100000</code>:</p>
+<ul>
+<li>The fake counts swamp the real ones.</li>
+<li>Every row of P flattens to roughly 1/27 per character.</li>
+<li>Samples turn into random gibberish.</li>
+<li>Loss climbs to the uniform guessing ceiling: −ln(1/27) ≈ 3.296.</li>
+</ul>
+<p>So k is a dial between memorising the data (k = 0, brittle) and ignoring it (k → ∞, useless). It's my first real hyperparameter. Any model that scores above 3.296 is doing worse than guessing.</p>
+<h3>What's next</h3>
+<p>The count table has a hard limit: it only ever sees one character of context. Three characters would need 27³ ≈ 19,700 rows, most of them empty.</p>
+<p>Next I rebuild this same bigram as a tiny neural net trained by gradient descent. In my notebook it reached 2.370 after 100 steps, close to counting's 2.358. After that, Part 2 (coming soon) adds embeddings and an MLP to look further back.</p>
+</article></section>
+<section class="band" id="links"><article>
+<h2 class="part">Links</h2>
+<ul>
+<li><a href="https://github.com/karpathy/makemore">makemore on GitHub</a></li>
+<li><a href="https://karpathy.ai/zero-to-hero.html">Neural Networks: Zero to Hero lecture series</a></li>
+<li><a href="https://github.com/JoSe1411/makemore-base">My notebook and code</a></li>
+</ul>
+</article></section>
+<script>for(const pre of document.querySelectorAll('article pre')){const d=document.createElement('div');d.className='cp';const b=document.createElement('button');b.textContent='Copy';b.onclick=()=>navigator.clipboard?.writeText(pre.textContent).then(()=>{b.textContent='Copied';setTimeout(()=>b.textContent='Copy',1500)});d.append(b);pre.before(d)}</script>
+</body>
+</html>
